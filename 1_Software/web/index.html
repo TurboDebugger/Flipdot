@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flipdot</title>
+<script>
+// Имя устройства ставим в заголовок СРАЗУ, ещё до загрузки страницы:
+// приложение Lion Device читает <title> в момент загрузки. Поэтому запрос
+// синхронный. /lion.json устройство отдаёт без входа. Открыли файл с диска
+// (демо) — запроса нет, остаётся «Flipdot».
+if (location.protocol !== 'file:') try { var x = new XMLHttpRequest(); x.open('GET', '/lion.json', false); x.send();
+      var n = JSON.parse(x.responseText).name; if (n) document.title = n; } catch (e) {}
+</script>
+<!-- Ярлык устройства (отдаёт прошивка из Icon.h, не из LittleFS): значок вкладки и ярлык телефона -->
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#0b1220">
+<link rel="stylesheet" href="Style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<!--
+  Веб-интерфейс табло Flipdot в дизайне «Ночной щиток» (NightPanel Kit v1.0,
+  эталон — Привратник v4.2). Каркас из кита НЕ менять: левая панель, шапка,
+  плашки, нижняя панель, toast. Меняется только содержимое вкладок <section id="tab-...">.
+
+  Раскладка:
+    .app
+      aside.side   — левая панель: логотип, меню вкладок, карточка «Система», «Выйти»
+      main         — шапка (дата, название вкладки, «таблетки» справа), плашки, вкладки
+    nav.bottomnav  — на телефоне меню вкладок внизу экрана (Style.css)
+  Меню (#nav и #bnav) строит app.js по списку TABS.
+
+  Открыть файл с диска двойным кликом или добавить ?demo к адресу — включится
+  ДЕМО-режим с тестовыми данными (DEMO в app.js).
+-->
+<div class="app">
+    <aside class="side">
+        <div class="brand">
+            <div class="logo"></div>
+            <div class="brand-txt">
+                <b>FLIPDOT</b>
+                <!-- У табло нет адреса объекта (команды /SetAddress в прошивке нет) — подпись постоянная -->
+                <output id="addr">Табло 60 × 7</output>
+            </div>
+        </div>
+        <nav class="nav" id="nav" aria-label="Разделы"></nav>
+        <!-- Карточка «Система»: строки статусов строит buildLeds() по спискам LED_ERR и LED_PROJ -->
+        <div class="card sys">
+            <div class="lbl">Система</div>
+            <div id="ledsErr"></div>
+            <div class="sys-foot"><span id="fwShort">---</span> · <span id="heapFree">--</span> КБ свободно</div>
+        </div>
+        <a class="logout" href="/logout">⎋ Выйти</a>
+    </aside>
+
+    <main>
+        <div class="head">
+            <div class="head-l">
+                <div class="lbl" id="tDate">--.--.----</div>
+                <h1 id="tabTitle">Табло</h1>
+            </div>
+            <div class="pills">
+                <!-- Температура — с улицы (OpenWeather): датчика в табло нет -->
+                <span class="pill temp"><span class="ico">🌡</span><span class="num" id="tTemp">—</span><span class="num" id="tHum"></span></span>
+                <!-- Нажатие на часы — синхронизировать время устройства с этим компьютером -->
+                <button class="pill clock" id="btnSync" type="button" title="Синхронизировать время устройства с этим компьютером"><span class="ico">🕑</span><span class="num" id="tTime">--:--:--</span></button>
+            </div>
+        </div>
+
+        <div id="offline" class="offline wait" role="alert">Подключение к устройству…</div>
+        <div id="netNote" class="note" hidden><span>Настройки сохранены. Чтобы они вступили в силу, перезагрузите устройство.</span>
+            <button class="btn sm" id="netReboot" type="button">Перезагрузить</button></div>
+
+        <!-- ================= Табло =================
+             Слева большая карточка: картинка табло, экраны карусели, «Пуск» / «Стоп»;
+             под ней «Показать текст сейчас». Справа погода и курсы ЦБ.
+             Карточки разложены так, чтобы колонки были близкой высоты. -->
+        <section id="tab-main" hidden>
+            <div class="read-grid">
+                <div class="col">
+                    <div class="card hero">
+                        <div class="card-head"><span class="lbl">Сейчас на табло</span>
+                            <span class="row-r"><span class="tag" id="boardMode">—</span><button class="btn sm" id="btnTest" type="button" disabled>Тест</button></span></div>
+                        <!-- Картинка табло 60 × 7: рисует app.js (drawBoard) по кадру из статуса -->
+                        <canvas id="boardLive" class="board" width="1200" height="150" aria-label="Картинка на табло"></canvas>
+                        <!-- Номера экранов карусели: текущий зелёный, выключенные бледные (строит app.js) -->
+                        <div class="chips" id="scrChips"></div>
+                        <div class="actions-big">
+                            <button class="btn primary" id="btnRun" type="button" disabled>▶ Пуск</button>
+                            <button class="btn" id="btnStop" type="button" disabled>■ Стоп</button>
+                        </div>
+                    </div>
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Показать текст сейчас</span><span class="tag">на 2 минуты</span></div>
+                        <label class="f"><span>Текст с токенами</span><input class="inp num" id="quickText" placeholder="{CENTER}ОТКРЫТО" autocomplete="off"></label>
+                        <canvas id="quickPrev" class="board" width="720" height="90" aria-label="Предпросмотр"></canvas>
+                        <button class="btn primary wide" id="quickSend" type="button">На табло</button>
+                    </div>
+                </div>
+                <div class="col">
+                    <div class="card">
+                        <div class="card-head"><span class="lbl" id="wTitle">Погода</span>
+                            <button class="btn sm" id="wNow" type="button" title="Запросить погоду сейчас">↻ Обновить</button></div>
+                        <div id="wInfo"><div class="empty">—</div></div>
+                    </div>
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Курсы ЦБ</span>
+                            <span class="row-r"><span class="tag" id="cDate" hidden></span><button class="btn sm" id="cNow" type="button" title="Запросить курсы сейчас">↻ Обновить</button></span></div>
+                        <div id="cInfo"><div class="empty">—</div></div>
+                    </div>
+                </div>
+            </div>
+            <!-- Статусы цветными таблетками — только на телефоне (строит buildLeds) -->
+            <div id="ledsChips"></div>
+        </section>
+
+        <!-- ================= Экраны карусели ================= -->
+        <section id="tab-screens" hidden>
+            <div class="tab-actions">
+                <button class="btn" id="cfgExport" type="button">⇧ Экспорт</button>
+                <label class="btn">⇩ Импорт<input type="file" id="cfgImport" accept=".json,application/json" hidden></label>
+                <button class="btn primary" id="scrSave" type="button">Сохранить</button>
+            </div>
+            <div class="card tokens-card">
+                <div class="card-head"><span class="lbl">Токены</span><span class="tag">нажмите — вставится в поле с курсором</span></div>
+                <div class="chips" id="tokens"></div>
+            </div>
+            <!-- 8 карточек экранов строит buildFlip() в app.js -->
+            <div class="grid2" id="screens"></div>
+        </section>
+
+        <!-- ================= Настройки табло ================= -->
+        <section id="tab-flip" hidden>
+            <div class="tab-actions">
+                <button class="btn primary" id="flipSave" type="button">Сохранить</button>
+            </div>
+            <div class="grid2">
+                <div class="card">
+                    <div class="card-head"><span class="lbl">Погода · OpenWeather</span>
+                        <label class="sw"><input type="checkbox" id="wOn" aria-label="Погода включена"><i></i></label></div>
+                    <div class="f2">
+                        <label class="f"><span>Широта</span><input class="inp num" id="wLat" placeholder="55.7558" inputmode="decimal" autocomplete="off"></label>
+                        <label class="f"><span>Долгота</span><input class="inp num" id="wLon" placeholder="37.6173" inputmode="decimal" autocomplete="off"></label>
+                    </div>
+                    <label class="f pw"><span>Ключ API</span><input class="inp" id="wApi" type="password" autocomplete="new-password"><button class="eye" type="button" data-eye="wApi" aria-label="Показать ключ">👁</button></label>
+                    <p class="hint">Запрос раз в 30 минут, при ошибке — через 5 минут.</p>
+                </div>
+                <div class="card">
+                    <div class="card-head"><span class="lbl">Курсы ЦБ РФ · <span id="cCount">0</span> из 8</span>
+                        <label class="sw"><input type="checkbox" id="cOn" aria-label="Курсы включены"><i></i></label></div>
+                    <!-- Валюты — чипы с галочкой внутри (строит app.js) -->
+                    <div class="chips" id="cList"></div>
+                </div>
+                <div class="card">
+                    <div class="card-head"><span class="lbl">Подсветка</span>
+                        <label class="sw"><input type="checkbox" id="ledOn" aria-label="Подсветка включена"><i></i></label></div>
+                    <div class="f2">
+                        <label class="f"><span>С</span><input class="inp num" type="time" id="ledFrom"></label>
+                        <label class="f"><span>До</span><input class="inp num" type="time" id="ledTo"></label>
+                    </div>
+                    <label class="f range"><span>Яркость <b class="num"><span id="ledPctVal">50</span>%</b></span>
+                        <input type="range" id="ledPct" min="0" max="100" step="5"></label>
+                    <p class="hint">Одинаковое время «с» и «до» — весь день.</p>
+                </div>
+                <div class="card">
+                    <!-- Режим работы: когда табло работает. Вне его табло чёрное, подсветка выключена.
+                         Выключатель снят — табло работает всегда. -->
+                    <div class="card-head"><span class="lbl">Режим работы</span>
+                        <label class="sw"><input type="checkbox" id="workOn" aria-label="Режим работы включён"><i></i></label></div>
+                    <div class="f2">
+                        <label class="f"><span>Работает с</span><input class="inp num" type="time" id="workFrom"></label>
+                        <label class="f"><span>До</span><input class="inp num" type="time" id="workTo"></label>
+                    </div>
+                    <div class="flbl">Дни</div>
+                    <div class="chips">
+                        <label class="chip"><input type="checkbox" id="wd0">ПН</label>
+                        <label class="chip"><input type="checkbox" id="wd1">ВТ</label>
+                        <label class="chip"><input type="checkbox" id="wd2">СР</label>
+                        <label class="chip"><input type="checkbox" id="wd3">ЧТ</label>
+                        <label class="chip"><input type="checkbox" id="wd4">ПТ</label>
+                        <label class="chip"><input type="checkbox" id="wd5">СБ</label>
+                        <label class="chip"><input type="checkbox" id="wd6">ВС</label>
+                    </div>
+                    <p class="hint">В остальное время табло чёрное. Важнее переключателя.</p>
+                </div>
+                <div class="card">
+                    <div class="card-head"><span class="lbl">Переключатель</span>
+                        <label class="sw"><input type="checkbox" id="trigOn" aria-label="Переключатель включён"><i></i></label></div>
+                    <div class="kv"><span>Сейчас</span><b id="trigNow">—</b></div>
+                    <div class="flbl">Какой экран показывать на каждом входе</div>
+                    <div class="trigmap" id="trigMap"></div>
+                    <p class="hint">«—» — табло чёрное.</p>
+                </div>
+                <div class="card">
+                    <div class="card-head"><span class="lbl">Табло</span></div>
+                    <label class="f"><span>Импульс на точку, мкс (было 1000)</span><input class="inp num" id="pulseUs" type="number" min="200" max="5000" step="50"></label>
+                    <label class="f"><span>Перещёлкнуть все точки раз в N минут (0 — нет)</span><input class="inp num" id="refreshMin" type="number" min="0" max="1440"></label>
+                    <p class="hint">Исправляет залипшие точки. Вне режима работы и на «Стоп» не выполняется.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ================= Сеть =================
+             Эталонная вкладка из кита. Отличия Flipdot: нет Telegram (подсказка про VPN
+             убрана), строка диагностики Wi-Fi (#wifiDiag), карточка Syslog справа —
+             вкладки «Уведомления» у табло нет, Syslog — единственное уведомление. -->
+        <section id="tab-net" hidden>
+            <div class="tab-actions">
+                <button class="btn" id="nReboot" type="button">Перезагрузка</button>
+                <button class="btn primary" id="netSave" type="button">Сохранить</button>
+            </div>
+            <div class="grid2">
+                <div class="card">
+                    <div class="card-head"><span class="lbl">TCP / IP</span><span class="tag" id="netTag">—</span></div>
+                    <select id="Net_DHCP_On" hidden>
+                        <option value="1">DHCP</option>
+                        <option value="0">Статический IP</option>
+                    </select>
+                    <div class="f2">
+                        <label class="f"><span>IP-адрес</span><input class="inp num" id="Net_IP" inputmode="decimal" autocomplete="off"></label>
+                        <label class="f"><span>Маска</span><input class="inp num" id="Net_SN" inputmode="decimal" autocomplete="off"></label>
+                    </div>
+                    <label class="f"><span>Шлюз</span><input class="inp num" id="Net_GW" inputmode="decimal" autocomplete="off"></label>
+                    <div class="lbl sublbl">DNS</div>
+                    <select id="Net_DNS_Mode" hidden>
+                        <option value="0">От DHCP (роутер)</option>
+                        <option value="1">Вручную</option>
+                    </select>
+                    <div class="f2">
+                        <label class="f"><span>Основной DNS</span><input class="inp num" id="Net_DNS" inputmode="decimal" autocomplete="off"></label>
+                        <label class="f"><span>Запасной DNS</span><input class="inp num" id="Net_DNS2" inputmode="decimal" autocomplete="off" placeholder="необязательно"></label>
+                    </div>
+                </div>
+                <div class="col">
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Wi-Fi</span><span class="row-r"><span id="wifiBars"></span><button class="btn sm" id="wifiScan" type="button">⌕ Найти сети</button></span></div>
+                        <label class="f"><span>Сеть (SSID)</span><input class="inp" id="WiFi_SSID" autocomplete="off"></label>
+                        <label class="f pw"><span>Пароль</span><input class="inp" id="WiFi_Password" type="password" autocomplete="new-password"><button class="eye" type="button" data-eye="WiFi_Password" aria-label="Показать пароль">👁</button></label>
+                        <!-- Сигнал и обрывы связи (считают прошивка и страница) -->
+                        <p class="hint" id="wifiDiag"></p>
+                    </div>
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Точка доступа</span><span class="tag">резерв</span></div>
+                        <div class="f2">
+                            <label class="f"><span>Имя сети</span><input class="inp" id="WiFi_AP_SSID" autocomplete="off"></label>
+                            <label class="f pw"><span>Пароль</span><input class="inp" id="WiFi_AP_Password" type="password" autocomplete="new-password"><button class="eye" type="button" data-eye="WiFi_AP_Password" aria-label="Показать пароль">👁</button></label>
+                        </div>
+                        <p class="hint">Устройство раздаёт свою сеть Wi-Fi, если не может подключиться к обычной.</p>
+                    </div>
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Syslog</span><span class="row-r"><button class="btn sm" id="testSyslog" type="button">Тест</button><label class="sw"><input type="checkbox" id="Syslog_On" aria-label="Syslog включён"><i></i></label></span></div>
+                        <div class="f2">
+                            <label class="f"><span>Сервер</span><input class="inp num" id="Syslog_Server" inputmode="decimal" autocomplete="off"></label>
+                            <label class="f"><span>Порт</span><input class="inp num" id="Syslog_Port" type="number" min="1" max="65535" inputmode="numeric"></label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ================= Устройство =================
+             Эталонная вкладка из кита: слева «Прошивка» с OTA, справа «Время» и
+             «Пароль администратора». Карточка «Оборудование» убрана: у табло нет
+             переключаемого оборудования. -->
+        <section id="tab-dev" hidden>
+            <div class="tab-actions">
+                <button class="btn" id="oReboot" type="button">Перезагрузка</button>
+                <button class="btn primary" id="oSave" type="button">Сохранить</button>
+            </div>
+            <div class="grid2">
+                <div class="card">
+                    <div class="card-head"><span class="lbl">Прошивка</span></div>
+                    <div class="kv"><span>Версия</span><b class="num" id="fwVer">---</b></div>
+                    <div class="kv"><span>Последний перезапуск</span><b id="rstReason">---</b></div>
+                    <div class="kv"><span>Работает</span><b class="num" id="uptime">---</b></div>
+                    <div class="frow">
+                        <label class="input-file"><input type="file" id="fwFile" accept=".bin"><span>firmware.bin</span></label>
+                        <button class="btn" id="fwGo" type="button">Обновить</button>
+                    </div>
+                    <div class="flbl">Файловая система (веб-страницы)</div>
+                    <div class="frow">
+                        <label class="input-file"><input type="file" id="fsFile" accept=".bin,.img,.spiffs,.littlefs"><span>littlefs.bin</span></label>
+                        <button class="btn" id="fsGo" type="button">Обновить</button>
+                    </div>
+                    <div id="otaProgress" class="progress" hidden>
+                        <progress id="otaBar" value="0" max="100"></progress>
+                        <div id="otaText">0%</div>
+                    </div>
+                    <p class="hint">Файловая система заменяет веб-страницы. Настройки и экраны табло хранятся отдельно и сохраняются.</p>
+                </div>
+                <div class="col">
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Время</span></div>
+                        <label class="trow"><span class="ic">🕑</span><span class="tt"><b>Синхронизация с NTP</b><small>точное время из интернета; без него — часы DS3231</small></span><span class="sw"><input type="checkbox" id="NTP_On"><i></i></span></label>
+                        <label class="f"><span>Часовой пояс</span><select class="inp" id="TimeZone"></select></label>
+                    </div>
+                    <div class="card">
+                        <div class="card-head"><span class="lbl">Пароль администратора</span></div>
+                        <label class="f"><span>Текущий пароль</span><input class="inp" id="passOld" type="password" autocomplete="current-password"></label>
+                        <div class="f2">
+                            <label class="f"><span>Новый пароль</span><input class="inp" id="passNew" type="password" autocomplete="new-password"></label>
+                            <label class="f"><span>Повторить</span><input class="inp" id="passRep" type="password" autocomplete="new-password"></label>
+                        </div>
+                        <button class="btn" id="passGo" type="button">Сменить пароль</button>
+                    </div>
+                    <!-- На телефоне левой панели нет — «Выйти» здесь -->
+                    <a class="btn wide danger m-only" href="/logout">⎋ Выйти</a>
+                </div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<nav class="bottomnav" id="bnav" aria-label="Разделы"></nav>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<!-- ================= Окно «Выбор Wi-Fi сети» ================= -->
+<dialog id="dWifi">
+    <button class="close" type="button" data-close aria-label="Закрыть">✕</button>
+    <h2>Выбор Wi-Fi сети</h2>
+    <div id="netList" class="networks"></div>
+    <div class="dlg-actions">
+        <button class="btn" type="button" data-close>Отмена</button>
+        <button class="btn primary" id="wifiPick" type="button">Выбрать</button>
+    </div>
+</dialog>
+</body>
+</html>
